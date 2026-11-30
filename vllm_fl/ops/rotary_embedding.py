@@ -22,6 +22,17 @@ class RotaryEmbeddingFL(RotaryEmbedding):
             head_size, rotary_dim, max_position_embeddings, base,
             is_neox_style, dtype
         )
+        self._split_cache_source = None
+        self._split_cache = None
+
+    def _get_cos_sin(self, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+        cache = self.cos_sin_cache
+        if cache.device != device:
+            cache = self.cos_sin_cache = cache.to(device)
+        if self._split_cache_source is not cache:
+            self._split_cache = cache.chunk(2, dim=-1)
+            self._split_cache_source = cache
+        return self._split_cache
 
     def forward_oot(
         self,
@@ -29,7 +40,9 @@ class RotaryEmbeddingFL(RotaryEmbedding):
         query: torch.Tensor,
         key: Optional[torch.Tensor] = None,
     ) -> tuple[torch.Tensor, Optional[torch.Tensor]]:
-        self.cos_sin_cache: torch.Tensor = self.cos_sin_cache.to(positions.device)
+        if key is None:
+            return self.forward_native(positions, query, key)
+        cos, sin = self._get_cos_sin(positions.device)
         positions = positions.flatten()
         num_tokens = positions.shape[0]
 
@@ -43,8 +56,6 @@ class RotaryEmbeddingFL(RotaryEmbedding):
         if self.rotary_dim < self.head_size:
             query_pass = query[..., self.rotary_dim:]
             key_pass = key[..., self.rotary_dim:]
-
-        cos, sin = self.cos_sin_cache.chunk(2, dim=-1)
 
         q_embed, k_embed = _rotary_embedding(
             self,
